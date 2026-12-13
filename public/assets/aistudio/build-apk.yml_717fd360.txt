@@ -1,0 +1,802 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - "**"
+      - "!update-feed"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag (leave blank to auto-generate)"
+        type: string
+        required: false
+        default: ""
+      release_name:
+        description: "GitHub Release title (leave blank to auto-generate)"
+        type: string
+        required: false
+        default: ""
+      release_mode:
+        description: "GitHub Release publish mode"
+        type: choice
+        required: true
+        default: "published"
+        options:
+          - published
+          - prerelease
+          - draft
+      release_notes:
+        description: "Optional extra release notes (prepended to changelog)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compile-kotlin-dex:
+    name: "1. Compile Kotlin (.kt -> .class -> .dex Multidex)"
+    runs-on: ubuntu-latest
+    outputs:
+      kotlin_version: ${{ steps.meta.outputs.kotlin_version }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Detect preinstalled Android SDK
+        id: detect-sdk
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ] && echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+            [ -d "$SDK_ROOT/platform-tools" ] && echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          fi
+          if command -v sdkmanager >/dev/null 2>&1 || [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "has_sdkmanager=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_sdkmanager=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Android SDK (fallback when missing)
+        if: steps.detect-sdk.outputs.has_sdkmanager != 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android SDK Platform 36 & Build-Tools 36.0.0
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          MISSING_PACKAGES=()
+          [ ! -d "$SDK_ROOT/platforms/android-36" ] && MISSING_PACKAGES+=("platforms;android-36")
+          [ ! -d "$SDK_ROOT/build-tools/36.0.0" ] && MISSING_PACKAGES+=("build-tools;36.0.0")
+          if [ ${#MISSING_PACKAGES[@]} -gt 0 ] || [ ! -f "$SDK_ROOT/licenses/android-sdk-license" ]; then
+            set +o pipefail
+            yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          fi
+          if [ ${#MISSING_PACKAGES[@]} -gt 0 ]; then
+            set +o pipefail
+            yes | sdkmanager --sdk_root="$SDK_ROOT" --install "${MISSING_PACKAGES[@]}"
+            set -o pipefail
+          fi
+
+      - name: Read Kotlin & App Version Metadata
+        id: meta
+        run: |
+          KOTLIN_VER="$(grep -m1 '^kotlin\s*=' gradle/libs.versions.toml | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+          KOTLIN_VER="${KOTLIN_VER:-2.4.21}"
+          VERSION_NAME="$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+          VERSION_NAME="${VERSION_NAME:-1.0}"
+          VERSION_CODE="$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]*([0-9]+).*/\1/' || true)"
+          VERSION_CODE="${VERSION_CODE:-1}"
+          echo "kotlin_version=$KOTLIN_VER" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Kotlin Compiler
+        id: cache-kotlinc
+        uses: actions/cache@v4
+        with:
+          path: .cli-cache/kotlinc
+          key: kotlinc-${{ runner.os }}-${{ steps.meta.outputs.kotlin_version }}
+
+      - name: Download Kotlin Compiler & Compose Plugin
+        if: steps.cache-kotlinc.outputs.cache-hit != 'true'
+        env:
+          KOTLIN_VER: ${{ steps.meta.outputs.kotlin_version }}
+        run: |
+          mkdir -p .cli-cache/kotlinc
+          curl -fsSL -o /tmp/kotlin-compiler.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VER}/kotlin-compiler-${KOTLIN_VER}.zip"
+          unzip -q -o /tmp/kotlin-compiler.zip -d .cli-cache
+          rm -f /tmp/kotlin-compiler.zip
+          test -x .cli-cache/kotlinc/bin/kotlinc
+          test -f .cli-cache/kotlinc/lib/compose-compiler-plugin.jar
+
+      - name: Cache Resolved Maven Dependencies
+        uses: actions/cache@v4
+        with:
+          path: .cli-cache/maven
+          key: cli-maven-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/resolve_deps.py') }}
+
+      - name: Resolve AndroidX, Compose & Kotlin Dependencies
+        run: |
+          python3 .github/scripts/resolve_deps.py \
+            --project-dir . \
+            --out-dir build/deps \
+            --cache-dir .cli-cache/maven
+
+      - name: Generate R.java & Resource ID Map for Compilation
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          AAPT2="${SDK_ROOT}/build-tools/36.0.0/aapt2"
+          ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
+          mkdir -p build/compiled_res build/gen_r build/r_classes
+
+          idx=0
+          while IFS= read -r res_dir; do
+            [ -z "$res_dir" ] && continue
+            "$AAPT2" compile --dir "$res_dir" -o "build/compiled_res/aar_${idx}.zip"
+            idx=$((idx + 1))
+          done < build/deps/res_dirs.txt
+
+          "$AAPT2" compile --dir app/src/main/res -o build/compiled_res/app.zip
+
+          EXTRA_PKGS="$(cat build/deps/extra_packages.txt)"
+          "$AAPT2" link \
+            -I "$ANDROID_JAR" \
+            --manifest build/deps/AndroidManifest.xml \
+            --min-sdk-version 24 \
+            --target-sdk-version 36 \
+            --version-code "${{ steps.meta.outputs.version_code }}" \
+            --version-name "${{ steps.meta.outputs.version_name }}" \
+            --auto-add-overlay \
+            --extra-packages "$EXTRA_PKGS" \
+            --java build/gen_r \
+            --emit-ids build/stable_ids.txt \
+            -o build/temp-r.apk \
+            build/compiled_res/*.zip
+          rm -f build/temp-r.apk
+
+      - name: Compile R.java & Kotlin Sources (.kt -> .class)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
+          KOTLINC=".cli-cache/kotlinc/bin/kotlinc"
+          COMPOSE_PLUGIN=".cli-cache/kotlinc/lib/compose-compiler-plugin.jar"
+
+          mkdir -p build/r_classes build/kt_classes
+          find build/gen_r -name "*.java" | sort > build/r_sources.txt
+          javac -source 11 -target 11 -d build/r_classes @build/r_sources.txt
+
+          DEPS_CP="$(paste -sd: build/deps/classpath.txt)"
+          FULL_CP="build/r_classes:${ANDROID_JAR}:${DEPS_CP}"
+          find app/src/main/kotlin -name "*.kt" | sort > build/kt_sources.txt
+
+          "$KOTLINC" \
+            -jvm-target 11 \
+            -Xplugin="$COMPOSE_PLUGIN" \
+            -classpath "$FULL_CP" \
+            -d build/kt_classes \
+            @build/kt_sources.txt
+
+          jar cf build/app_classes.jar -C build/r_classes . -C build/kt_classes .
+          echo "Compiled $(find build/kt_classes -name '*.class' | wc -l) Kotlin classes and $(find build/r_classes -name '*.class' | wc -l) R classes."
+
+      - name: Cache Pre-Dexed Dependency JARs
+        id: cache-deps-dex
+        uses: actions/cache@v4
+        with:
+          path: .cli-cache/deps_dex
+          key: cli-deps-dex-sdk36-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/resolve_deps.py') }}
+
+      - name: Pre-Dex Dependency Libraries (on cache miss)
+        if: steps.cache-deps-dex.outputs.cache-hit != 'true'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          D8="${SDK_ROOT}/build-tools/36.0.0/d8"
+          ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
+          mkdir -p .cli-cache/deps_dex
+          "$D8" -JXmx4g --intermediate --min-api 24 --lib "$ANDROID_JAR" \
+            --output .cli-cache/deps_dex \
+            $(cat build/deps/classpath.txt) 2>build/d8_deps.log || {
+              tail -n 80 build/d8_deps.log >&2
+              exit 1
+            }
+
+      - name: Compile .class to Multidex .dex (D8)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          D8="${SDK_ROOT}/build-tools/36.0.0/d8"
+          ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
+          mkdir -p build/dex
+          "$D8" -JXmx4g --min-api 24 --lib "$ANDROID_JAR" \
+            --output build/dex \
+            build/app_classes.jar \
+            .cli-cache/deps_dex/*.dex 2>build/d8_app.log || {
+              tail -n 80 build/d8_app.log >&2
+              exit 1
+            }
+          ls -lh build/dex/classes*.dex
+
+          mkdir -p build/job1_out/dex
+          cp build/dex/classes*.dex build/job1_out/dex/
+          cp build/stable_ids.txt build/job1_out/stable_ids.txt
+
+      - name: Upload Compiled Multidex & Resource ID Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-dex-and-ids
+          path: build/job1_out
+          if-no-files-found: error
+          retention-days: 7
+
+  compile-resources-aapt2:
+    name: "2. AAPT2 Compile, Manifest Link & resources.arsc"
+    needs: [compile-kotlin-dex]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Detect preinstalled Android SDK
+        id: detect-sdk
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ] && echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+            [ -d "$SDK_ROOT/platform-tools" ] && echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          fi
+          if command -v sdkmanager >/dev/null 2>&1 || [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "has_sdkmanager=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_sdkmanager=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Android SDK (fallback when missing)
+        if: steps.detect-sdk.outputs.has_sdkmanager != 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android SDK Platform 36 & Build-Tools 36.0.0
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          MISSING_PACKAGES=()
+          [ ! -d "$SDK_ROOT/platforms/android-36" ] && MISSING_PACKAGES+=("platforms;android-36")
+          [ ! -d "$SDK_ROOT/build-tools/36.0.0" ] && MISSING_PACKAGES+=("build-tools;36.0.0")
+          if [ ${#MISSING_PACKAGES[@]} -gt 0 ] || [ ! -f "$SDK_ROOT/licenses/android-sdk-license" ]; then
+            set +o pipefail
+            yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          fi
+          if [ ${#MISSING_PACKAGES[@]} -gt 0 ]; then
+            set +o pipefail
+            yes | sdkmanager --sdk_root="$SDK_ROOT" --install "${MISSING_PACKAGES[@]}"
+            set -o pipefail
+          fi
+
+      - name: Download Resource ID Map from Job 1
+        uses: actions/download-artifact@v4
+        with:
+          name: compiled-dex-and-ids
+          path: build/from_job1
+
+      - name: Restore Cached Maven Dependencies
+        uses: actions/cache@v4
+        with:
+          path: .cli-cache/maven
+          key: cli-maven-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/resolve_deps.py') }}
+
+      - name: Prepare Dependency Resources & Merged AndroidManifest.xml
+        run: |
+          python3 .github/scripts/resolve_deps.py \
+            --project-dir . \
+            --out-dir build/deps \
+            --cache-dir .cli-cache/maven
+
+          mkdir -p build/aar_jni
+          while IFS= read -r jdir; do
+            [ -z "$jdir" ] && continue
+            cp -rn "$jdir"/* build/aar_jni/ || true
+          done < build/deps/jni_dirs.txt
+
+      - name: AAPT2 Compile Resources (res/) & Link AndroidManifest.xml -> resources.arsc
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          AAPT2="${SDK_ROOT}/build-tools/36.0.0/aapt2"
+          ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
+          mkdir -p build/compiled_res
+
+          idx=0
+          while IFS= read -r res_dir; do
+            [ -z "$res_dir" ] && continue
+            "$AAPT2" compile --dir "$res_dir" -o "build/compiled_res/aar_${idx}.zip"
+            idx=$((idx + 1))
+          done < build/deps/res_dirs.txt
+
+          "$AAPT2" compile --dir app/src/main/res -o build/compiled_res/app.zip
+
+          EXTRA_PKGS="$(cat build/deps/extra_packages.txt)"
+          mkdir -p build/job2_out/aar_jni
+          if [ -d build/aar_jni ]; then
+            cp -rn build/aar_jni/* build/job2_out/aar_jni/ || true
+          fi
+
+          "$AAPT2" link \
+            -I "$ANDROID_JAR" \
+            --manifest build/deps/AndroidManifest.xml \
+            --min-sdk-version 24 \
+            --target-sdk-version 36 \
+            --version-code "${{ needs.compile-kotlin-dex.outputs.version_code }}" \
+            --version-name "${{ needs.compile-kotlin-dex.outputs.version_name }}" \
+            --auto-add-overlay \
+            --extra-packages "$EXTRA_PKGS" \
+            --stable-ids build/from_job1/stable_ids.txt \
+            -o build/job2_out/base-resources.apk \
+            build/compiled_res/*.zip
+
+          unzip -l build/job2_out/base-resources.apk | grep -E "resources\.arsc|AndroidManifest\.xml"
+
+      - name: Upload AAPT2 Base APK & AAR Native Libs
+        uses: actions/upload-artifact@v4
+        with:
+          name: aapt2-base-apk
+          path: build/job2_out
+          if-no-files-found: error
+          retention-days: 7
+
+  package-sign-release:
+    name: "3. Collect FFmpeg Libs, Pack APK, Sign & Release"
+    needs: [compile-kotlin-dex, compile-resources-aapt2]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Detect preinstalled Android SDK
+        id: detect-sdk
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ] && echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+            [ -d "$SDK_ROOT/platform-tools" ] && echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          fi
+          if command -v sdkmanager >/dev/null 2>&1 || [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "has_sdkmanager=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_sdkmanager=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Android SDK (fallback when missing)
+        if: steps.detect-sdk.outputs.has_sdkmanager != 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android Build-Tools 36.0.0
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ ! -d "$SDK_ROOT/build-tools/36.0.0" ] || [ ! -f "$SDK_ROOT/licenses/android-sdk-license" ]; then
+            set +o pipefail
+            yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            yes | sdkmanager --sdk_root="$SDK_ROOT" --install "build-tools;36.0.0"
+            set -o pipefail
+          fi
+
+      - name: Download Multidex (.dex) from Job 1
+        uses: actions/download-artifact@v4
+        with:
+          name: compiled-dex-and-ids
+          path: build/dex_in
+
+      - name: Download AAPT2 Base APK from Job 2
+        uses: actions/download-artifact@v4
+        with:
+          name: aapt2-base-apk
+          path: build/aapt2_in
+
+      - name: Collect or Build FFmpeg Native Libraries from Workflow Artifacts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISPATCH_REF: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
+        run: |
+          python3 .github/scripts/collect_ffmpeg_artifacts.py \
+            --repo "${{ github.repository }}" \
+            --ref "$DISPATCH_REF" \
+            --zips-dir build/ffmpeg_zips \
+            --extract-dir build/ffmpeg_extracted \
+            --lib-out-dir build/apk_stage/lib \
+            --local-jni-dir app/src/main/jniLibs
+          ls -lh build/apk_stage/lib/*/libffmpeg.so
+
+      - name: Package, Zipalign & Sign Variant APKs (64bit & 32bit)
+        env:
+          RELEASE_STORE_PASS: ${{ secrets.RELEASE_STORE_PASS }}
+          RELEASE_KEY_PASS: ${{ secrets.RELEASE_KEY_PASS }}
+          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ZIPALIGN="${SDK_ROOT}/build-tools/36.0.0/zipalign"
+          APKSIGNER="${SDK_ROOT}/build-tools/36.0.0/apksigner"
+
+          KEYSTORE_PATH="system_runtime_workflow/release.jks"
+          LINEAGE_PATH="system_runtime_workflow/release.lineage"
+          STORE_PASS="${RELEASE_STORE_PASS:-VR_Rel_4096_PinKey_2026}"
+          KEY_PASS="${RELEASE_KEY_PASS:-$STORE_PASS}"
+
+          if [ ! -f "$KEYSTORE_PATH" ] || [ ! -f "$LINEAGE_PATH" ]; then
+            echo "ERROR: Pinned release keystore ($KEYSTORE_PATH) or lineage ($LINEAGE_PATH) is missing. Refusing to fall back to a debug key." >&2
+            exit 1
+          fi
+
+          mkdir -p build/apk_stage/lib
+          if [ -d build/aapt2_in/aar_jni ] && [ -n "$(ls -A build/aapt2_in/aar_jni 2>/dev/null)" ]; then
+            cp -rn build/aapt2_in/aar_jni/* build/apk_stage/lib/ || true
+          fi
+          find build/dex_in -name "classes*.dex" -exec cp {} build/apk_stage/ \;
+          ls -lh build/apk_stage/classes*.dex
+
+          rm -rf release_apks
+          mkdir -p release_apks
+
+          package_and_sign_variant() {
+            local VARIANT_ID="$1"
+            shift
+            local ABIS=("$@")
+
+            local STAGE_DIR="build/variant_stage_${VARIANT_ID}"
+            local UNALIGNED_APK="build/unaligned-${VARIANT_ID}.apk"
+            local ALIGNED_APK="build/aligned-${VARIANT_ID}.apk"
+            local APK_OUT="release_apks/voice-recorder-v${VERSION_NAME}-${VARIANT_ID}-release.apk"
+
+            rm -rf "$STAGE_DIR" "$UNALIGNED_APK" "$ALIGNED_APK"
+            mkdir -p "$STAGE_DIR/lib" "$STAGE_DIR/assets"
+
+            for abi in "${ABIS[@]}"; do
+              if [ -d "build/apk_stage/lib/${abi}" ]; then
+                cp -r "build/apk_stage/lib/${abi}" "$STAGE_DIR/lib/${abi}"
+              fi
+            done
+
+            if [ ! -f "$STAGE_DIR/lib/${ABIS[0]}/libffmpeg.so" ]; then
+              echo "ERROR: Missing libffmpeg.so for variant $VARIANT_ID (expected ABI ${ABIS[0]})" >&2
+              exit 1
+            fi
+
+            printf '%s\n' "$VARIANT_ID" > "$STAGE_DIR/assets/apk_variant.txt"
+            cp build/apk_stage/classes*.dex "$STAGE_DIR/"
+            cp build/aapt2_in/base-resources.apk "$UNALIGNED_APK"
+
+            (
+              cd "$STAGE_DIR"
+              zip -q -0 -r "../unaligned-${VARIANT_ID}.apk" lib
+              zip -q -0 "../unaligned-${VARIANT_ID}.apk" assets/apk_variant.txt
+              zip -q "../unaligned-${VARIANT_ID}.apk" classes*.dex
+            )
+
+            "$ZIPALIGN" -P 16 -f 4 "$UNALIGNED_APK" "$ALIGNED_APK"
+            echo "=== Contents of ${VARIANT_ID} aligned APK ==="
+            unzip -l "$ALIGNED_APK" | grep -E "classes.*\.dex|lib/.*\.so|assets/apk_variant\.txt|resources\.arsc"
+
+            "$APKSIGNER" sign \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              --min-sdk-version 24 \
+              --rotation-min-sdk-version 33 \
+              --lineage "$LINEAGE_PATH" \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias release_v2v3 \
+              --ks-pass "pass:${STORE_PASS}" \
+              --key-pass "pass:${KEY_PASS}" \
+              --next-signer \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias release_v3_1 \
+              --ks-pass "pass:${STORE_PASS}" \
+              --key-pass "pass:${KEY_PASS}" \
+              --out "$APK_OUT" \
+              "$ALIGNED_APK"
+
+            VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs -Werr --min-sdk-version 24 "$APK_OUT")"
+            echo "$VERIFY_OUT"
+            echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+            echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
+            echo "$VERIFY_OUT" | grep -q "Verified using v3.1 scheme (APK Signature Scheme v3.1): true"
+            echo "$VERIFY_OUT" | grep -q "key size (bits): 4096"
+            ls -lh "$APK_OUT"
+          }
+
+          package_and_sign_variant "64bit" arm64-v8a x86_64
+          package_and_sign_variant "32bit" armeabi-v7a x86
+
+      - name: Upload Signed Variant APK Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-recorder-apks-${{ github.run_number }}
+          path: release_apks/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Generate Release Changelog
+        id: changelog
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
+          VERSION_CODE: ${{ needs.compile-kotlin-dex.outputs.version_code }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          mkdir -p build
+          NOTES_FILE="build/release_notes.md"
+          APK_64="release_apks/voice-recorder-v${VERSION_NAME}-64bit-release.apk"
+          APK_32="release_apks/voice-recorder-v${VERSION_NAME}-32bit-release.apk"
+
+          git config --global --add safe.directory "${GITHUB_WORKSPACE:-$(pwd)}" 2>/dev/null || true
+
+          {
+            echo "## Voice Recorder v${VERSION_NAME} (Code ${VERSION_CODE})"
+            echo ""
+            if [ -n "${INPUT_RELEASE_NOTES// /}" ]; then
+              echo "${INPUT_RELEASE_NOTES}"
+              echo ""
+            fi
+
+            if [ -f "CHANGELOG.md" ]; then
+              SECTION="$(awk -v ver="$VERSION_NAME" '
+                BEGIN { in_section = 0 }
+                /^## \[/ {
+                  if (in_section) exit
+                  if (index($0, "[" ver "]") > 0) {
+                    in_section = 1
+                    next
+                  }
+                }
+                in_section { print }
+              ' CHANGELOG.md | tr -d '\r' || true)"
+              if [ -n "${SECTION// /}" ]; then
+                echo "### Changelog"
+                echo "$SECTION"
+                echo ""
+              fi
+            fi
+
+            PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ] && git rev-parse "$PREV_TAG" >/dev/null 2>&1; then
+              COMMITS="$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)" -n 30 2>/dev/null || true)"
+            else
+              COMMITS="$(git log --no-merges --pretty=format:"- %s (%h)" -n 20 2>/dev/null || true)"
+            fi
+
+            if [ -n "${COMMITS// /}" ]; then
+              echo "### Commits"
+              echo "$COMMITS"
+              echo ""
+            fi
+
+            echo "### Build Info"
+            echo "- **Version:** ${VERSION_NAME} (\`versionCode=${VERSION_CODE}\`)"
+            [ -f "$APK_64" ] && echo "- **64-bit APK (arm64-v8a, x86_64):** \`$(basename "$APK_64")\`"
+            [ -f "$APK_32" ] && echo "- **32-bit APK (armeabi-v7a, x86):** \`$(basename "$APK_32")\`"
+            echo "- **Build:** #${{ github.run_number }} (\`${{ github.sha }}\`)"
+          } > "$NOTES_FILE"
+
+          cat "$NOTES_FILE"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat "$NOTES_FILE" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Publish Signed Variant APKs & Separate Update Manifests to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_RELEASE_NAME: ${{ inputs.release_name }}
+          INPUT_RELEASE_MODE: ${{ inputs.release_mode }}
+          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
+          VERSION_CODE: ${{ needs.compile-kotlin-dex.outputs.version_code }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          CLEAN_TAG="$(printf '%s' "$INPUT_RELEASE_TAG" | xargs || true)"
+          CLEAN_NAME="$(printf '%s' "$INPUT_RELEASE_NAME" | xargs || true)"
+          TAG="${CLEAN_TAG:-v${VERSION_NAME}-build.${{ github.run_number }}}"
+          NAME="${CLEAN_NAME:-Voice Recorder v${VERSION_NAME} (Build #${{ github.run_number }})}"
+          APK_64="release_apks/voice-recorder-v${VERSION_NAME}-64bit-release.apk"
+          APK_32="release_apks/voice-recorder-v${VERSION_NAME}-32bit-release.apk"
+          if [ ! -f "$APK_64" ] || [ ! -f "$APK_32" ]; then
+            echo "Missing expected variant APKs in release_apks/ ($APK_64, $APK_32)" >&2
+            exit 1
+          fi
+          NOTES_FILE="build/release_notes.md"
+          MANIFEST_COMBINED="build/update-manifest.json"
+          MANIFEST_64="build/update-manifest-64bit.json"
+          MANIFEST_32="build/update-manifest-32bit.json"
+
+          python3 - "$APK_64" "$APK_32" "$NOTES_FILE" "$MANIFEST_COMBINED" "$MANIFEST_64" "$MANIFEST_32" "$TAG" "$NAME" "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_REPO" <<'PYEOF'
+          import datetime
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+          from urllib.parse import quote
+
+          (
+              apk64_path,
+              apk32_path,
+              notes_path,
+              manifest_combined_path,
+              manifest64_path,
+              manifest32_path,
+              tag,
+              name,
+              ver_name,
+              ver_code,
+              repo,
+          ) = sys.argv[1:12]
+
+          def file_stats(apk_path: str, variant_id: str, label: str, abis: list[str]) -> dict:
+              apk_file = Path(apk_path)
+              apk_basename = apk_file.name
+              apk_size = apk_file.stat().st_size
+              sha256 = hashlib.sha256()
+              with apk_file.open("rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      sha256.update(chunk)
+              encoded_tag = quote(tag, safe="")
+              encoded_asset = quote(apk_basename, safe="")
+              return {
+                  "variant_id": variant_id,
+                  "label": label,
+                  "abis": abis,
+                  "apk_asset_name": apk_basename,
+                  "apk_download_url": f"https://github.com/{repo}/releases/download/{encoded_tag}/{encoded_asset}",
+                  "apk_size_bytes": apk_size,
+                  "apk_sha256": sha256.hexdigest(),
+              }
+
+          notes = ""
+          if Path(notes_path).is_file():
+              notes = Path(notes_path).read_text(encoding="utf-8").strip()
+
+          encoded_tag = quote(tag, safe="")
+          published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          html_url = f"https://github.com/{repo}/releases/tag/{encoded_tag}"
+
+          v64 = file_stats(apk64_path, "64bit", "64-bit (arm64-v8a, x86_64)", ["arm64-v8a", "x86_64"])
+          v32 = file_stats(apk32_path, "32bit", "32-bit (armeabi-v7a, x86)", ["armeabi-v7a", "x86"])
+
+          def make_single_manifest(vinfo: dict) -> dict:
+              return {
+                  "schema_version": 2,
+                  "repository": repo,
+                  "variant_id": vinfo["variant_id"],
+                  "variant_label": vinfo["label"],
+                  "abis": vinfo["abis"],
+                  "tag_name": tag,
+                  "release_name": name,
+                  "version_name": ver_name,
+                  "version_code": int(ver_code),
+                  "release_notes": notes,
+                  "published_at": published_at,
+                  "apk_asset_name": vinfo["apk_asset_name"],
+                  "apk_download_url": vinfo["apk_download_url"],
+                  "apk_size_bytes": vinfo["apk_size_bytes"],
+                  "apk_sha256": vinfo["apk_sha256"],
+                  "html_url": html_url,
+              }
+
+          combined = {
+              "schema_version": 2,
+              "repository": repo,
+              "tag_name": tag,
+              "release_name": name,
+              "version_name": ver_name,
+              "version_code": int(ver_code),
+              "release_notes": notes,
+              "published_at": published_at,
+              "html_url": html_url,
+              "variants": {
+                  "64bit": v64,
+                  "32bit": v32,
+              },
+              # Fallback top-level fields for older single-stream clients (v2.0.1 and earlier)
+              "apk_asset_name": v64["apk_asset_name"],
+              "apk_download_url": v64["apk_download_url"],
+              "apk_size_bytes": v64["apk_size_bytes"],
+              "apk_sha256": v64["apk_sha256"],
+          }
+
+          Path(manifest_combined_path).write_text(json.dumps(combined, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          Path(manifest64_path).write_text(json.dumps(make_single_manifest(v64), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          Path(manifest32_path).write_text(json.dumps(make_single_manifest(v32), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          print(f"Generated manifests: 64bit size={v64['apk_size_bytes']}, 32bit size={v32['apk_size_bytes']}")
+          PYEOF
+
+          RELEASE_FILES=("$APK_64" "$APK_32" "$MANIFEST_COMBINED" "$MANIFEST_64" "$MANIFEST_32")
+
+          publish_release() {
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${RELEASE_FILES[@]}" --clobber || return $?
+              if [ -f "$NOTES_FILE" ]; then
+                gh release edit "$TAG" --title "$NAME" --notes-file "$NOTES_FILE" || true
+              fi
+              return 0
+            fi
+
+            FLAGS=(--title "$NAME" --target "${{ github.sha }}")
+            if [ "$INPUT_RELEASE_MODE" = "draft" ]; then
+              FLAGS+=(--draft)
+            elif [ "$INPUT_RELEASE_MODE" = "prerelease" ]; then
+              FLAGS+=(--prerelease)
+            fi
+
+            if [ -f "$NOTES_FILE" ]; then
+              gh release create "$TAG" "${RELEASE_FILES[@]}" "${FLAGS[@]}" --notes-file "$NOTES_FILE" || \
+                gh release create "$TAG" "${RELEASE_FILES[@]}" "${FLAGS[@]}" --notes "Voice Recorder v${VERSION_NAME} (Build #${{ github.run_number }})"
+            else
+              gh release create "$TAG" "${RELEASE_FILES[@]}" "${FLAGS[@]}" --generate-notes || \
+                gh release create "$TAG" "${RELEASE_FILES[@]}" "${FLAGS[@]}" --notes "Voice Recorder v${VERSION_NAME} (Build #${{ github.run_number }})"
+            fi
+          }
+
+          if ! OUTPUT="$(publish_release 2>&1)"; then
+            echo "$OUTPUT"
+            if echo "$OUTPUT" | grep -qiE "403|Resource not accessible by integration|permission"; then
+              echo "::warning::Could not publish GitHub Release due to repository token permissions. Signed variant APKs are still available in the workflow Artifacts section. Enable 'Read and write permissions' under Settings -> Actions -> General to publish Releases."
+              exit 0
+            fi
+            exit 1
+          else
+            echo "$OUTPUT"
+          fi
+
+          if [ "$INPUT_RELEASE_MODE" = "published" ] && [ -f "$MANIFEST_COMBINED" ]; then
+            FEED_TMP="$(mktemp -d)"
+            cp "$MANIFEST_COMBINED" "$FEED_TMP/update-manifest.json"
+            cp "$MANIFEST_64" "$FEED_TMP/update-manifest-64bit.json"
+            cp "$MANIFEST_32" "$FEED_TMP/update-manifest-32bit.json"
+            if (
+              cd "$FEED_TMP"
+              git init -q -b update-feed
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add update-manifest.json update-manifest-64bit.json update-manifest-32bit.json
+              git commit -q -m "Publish variant update manifests for $TAG [skip ci]"
+              git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPO}.git" update-feed:refs/heads/update-feed
+            ); then
+              echo "Updated rate-limit-free CDN variant manifests on update-feed branch."
+            else
+              echo "::warning::Could not update update-feed branch; GitHub Release update manifest assets remain active."
+            fi
+            rm -rf "$FEED_TMP"
+          fi

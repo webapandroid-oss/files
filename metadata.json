@@ -1,0 +1,6 @@
+{
+  "name": "Files",
+  "description": "Lightweight Android TV optimized folder picker and DocumentsProvider for selecting storage and download locations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

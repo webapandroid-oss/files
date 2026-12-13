@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="overscan_horizontal">48dp</dimen>
+    <dimen name="overscan_vertical">27dp</dimen>
+    <dimen name="leanback_rail_width">248dp</dimen>
+    <dimen name="leanback_header_title_size">26sp</dimen>
+    <dimen name="leanback_row_text_size">16sp</dimen>
+    <dimen name="leanback_grid_col_width">184dp</dimen>
+    <dimen name="leanback_orb_size">48dp</dimen>
+</resources>

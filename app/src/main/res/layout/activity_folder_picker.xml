@@ -1,0 +1,343 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_background"
+    android:orientation="horizontal">
+
+    <LinearLayout
+        android:id="@+id/roots_pane"
+        android:layout_width="@dimen/leanback_rail_width"
+        android:layout_height="match_parent"
+        android:background="@color/tv_rail_bg"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/overscan_horizontal"
+        android:paddingTop="@dimen/overscan_vertical"
+        android:paddingEnd="10dp"
+        android:paddingBottom="@dimen/overscan_vertical">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="10dp"
+            android:text="@string/app_name"
+            android:textColor="@color/tv_text_primary"
+            android:textSize="20sp" />
+
+        <ListView
+            android:id="@+id/roots_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="4dp"
+            android:listSelector="@drawable/bg_leanback_selector"
+            android:scrollbars="none" />
+    </LinearLayout>
+
+    <View
+        android:id="@+id/rail_divider"
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:background="@color/tv_divider" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="@dimen/overscan_vertical"
+        android:paddingEnd="@dimen/overscan_horizontal"
+        android:paddingBottom="@dimen/overscan_vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp">
+
+            <ImageButton
+                android:id="@+id/btn_show_roots"
+                android:layout_width="@dimen/leanback_orb_size"
+                android:layout_height="@dimen/leanback_orb_size"
+                android:background="@drawable/bg_leanback_orb"
+                android:contentDescription="@string/cd_show_roots"
+                android:focusable="true"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_menu" />
+
+            <ImageButton
+                android:id="@+id/btn_search"
+                android:layout_width="@dimen/leanback_orb_size"
+                android:layout_height="@dimen/leanback_orb_size"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_leanback_orb"
+                android:contentDescription="@string/cd_search"
+                android:focusable="true"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_search" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="14dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/txt_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-light"
+                    android:maxLines="1"
+                    android:text="@string/picker_title"
+                    android:textColor="@color/tv_text_primary"
+                    android:textSize="@dimen/leanback_header_title_size" />
+
+                <TextView
+                    android:id="@+id/txt_subtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/tv_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btn_view_toggle"
+                android:layout_width="@dimen/leanback_orb_size"
+                android:layout_height="@dimen/leanback_orb_size"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_leanback_orb"
+                android:contentDescription="@string/cd_view_mode"
+                android:focusable="true"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_view_grid" />
+
+            <ImageButton
+                android:id="@+id/btn_sort"
+                android:layout_width="@dimen/leanback_orb_size"
+                android:layout_height="@dimen/leanback_orb_size"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_leanback_orb"
+                android:contentDescription="@string/cd_sort"
+                android:focusable="true"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_sort" />
+
+            <ImageButton
+                android:id="@+id/btn_more_options"
+                android:layout_width="@dimen/leanback_orb_size"
+                android:layout_height="@dimen/leanback_orb_size"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_leanback_orb"
+                android:contentDescription="@string/cd_more_options"
+                android:focusable="true"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_more_vert" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/search_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_leanback_card"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="4dp"
+            android:visibility="gone">
+
+            <EditText
+                android:id="@+id/edt_search"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:hint="@string/search_hint"
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:maxLines="1"
+                android:minHeight="40dp"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_secondary"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <HorizontalScrollView
+            android:id="@+id/breadcrumb_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/breadcrumb_row"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <LinearLayout
+            android:id="@+id/permission_banner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@color/tv_warning_bg"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/permission_banner_text"
+                android:textColor="@color/tv_text_primary"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btn_grant_access"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_leanback_button"
+                android:focusable="true"
+                android:minHeight="42dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="@string/btn_grant_access"
+                android:textAllCaps="false"
+                android:textColor="@color/tv_text_primary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:paddingTop="4dp"
+            android:paddingBottom="6dp">
+
+            <ListView
+                android:id="@+id/list_view"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:divider="@color/tv_divider"
+                android:dividerHeight="1dp"
+                android:listSelector="@drawable/bg_leanback_selector"
+                android:paddingBottom="8dp" />
+
+            <GridView
+                android:id="@+id/grid_view"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:columnWidth="@dimen/leanback_grid_col_width"
+                android:horizontalSpacing="12dp"
+                android:listSelector="@drawable/bg_leanback_selector"
+                android:numColumns="auto_fit"
+                android:padding="4dp"
+                android:stretchMode="spacingWidthUniform"
+                android:verticalSpacing="12dp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/txt_empty"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="@string/empty_folder"
+                android:textColor="@color/tv_text_secondary"
+                android:textSize="16sp"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/tv_divider" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="10dp">
+
+            <TextView
+                android:id="@+id/txt_bottom_info"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="start"
+                android:maxLines="1"
+                android:textColor="@color/tv_text_secondary"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/edt_save_filename"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/bg_leanback_card"
+                android:hint="@string/filename_hint"
+                android:imeOptions="actionDone"
+                android:inputType="text"
+                android:maxLines="1"
+                android:minHeight="42dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_secondary"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btn_cancel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_leanback_button"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="92dp"
+                android:minHeight="44dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="@string/btn_cancel"
+                android:textAllCaps="false"
+                android:textColor="@color/tv_text_primary"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btn_primary_action"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_leanback_primary_button"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="128dp"
+                android:minHeight="44dp"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="@string/btn_use_folder"
+                android:textAllCaps="false"
+                android:textColor="@color/tv_text_primary"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

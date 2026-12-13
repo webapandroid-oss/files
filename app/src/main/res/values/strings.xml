@@ -1,0 +1,85 @@
+<resources>
+    <string name="app_name">Files</string>
+    <string name="picker_title">Files</string>
+    <string name="title_select_folder">Select a folder</string>
+    <string name="title_select_file">Select a file</string>
+    <string name="title_select_files">Select files</string>
+    <string name="title_save_file">Save file</string>
+
+    <!-- Roots -->
+    <string name="root_recent">Recent</string>
+    <string name="root_images">Images</string>
+    <string name="root_videos">Videos</string>
+    <string name="root_audio">Audio</string>
+    <string name="root_documents">Documents</string>
+    <string name="root_downloads">Downloads</string>
+    <string name="internal_storage">Internal storage</string>
+    <string name="usb_storage">External storage</string>
+
+    <!-- Toolbar & Overflow Menu -->
+    <string name="cd_show_roots">Show roots</string>
+    <string name="cd_search">Search</string>
+    <string name="cd_view_mode">Switch view</string>
+    <string name="cd_sort">Sort</string>
+    <string name="cd_more_options">More options</string>
+    <string name="search_hint">Search this folder…</string>
+
+    <string name="menu_show_roots">Show roots</string>
+    <string name="menu_hide_roots">Hide roots</string>
+    <string name="menu_new_folder">New folder</string>
+    <string name="menu_select_all">Select all</string>
+    <string name="menu_clear_selection">Deselect all</string>
+    <string name="menu_show_internal">Show internal storage</string>
+    <string name="menu_hide_internal">Hide internal storage</string>
+    <string name="menu_show_hidden">Show hidden files</string>
+    <string name="menu_hide_hidden">Hide hidden files</string>
+    <string name="menu_grid_view">Grid view</string>
+    <string name="menu_list_view">List view</string>
+    <string name="menu_sort_by">Sort by…</string>
+
+    <!-- Sort options -->
+    <string name="sort_dialog_title">Sort by</string>
+    <string name="sort_name_asc">Name (A to Z)</string>
+    <string name="sort_name_desc">Name (Z to A)</string>
+    <string name="sort_date_desc">Modified (newest first)</string>
+    <string name="sort_date_asc">Modified (oldest first)</string>
+    <string name="sort_size_desc">Size (largest first)</string>
+    <string name="sort_size_asc">Size (smallest first)</string>
+    <string name="sort_type_asc">Type</string>
+
+    <!-- Buttons & Banners -->
+    <string name="parent_folder">.. (Parent folder)</string>
+    <string name="btn_up">Up</string>
+    <string name="btn_new_folder">New folder</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_use_folder">Use this folder</string>
+    <string name="btn_select">Select</string>
+    <string name="btn_select_count">Select (%1$d)</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_grant_access">Allow access</string>
+    <string name="permission_banner_text">Allow access to browse all folders and files on this TV.</string>
+    <string name="permission_unavailable">Storage permission settings are unavailable on this device.</string>
+
+    <!-- Empty & Error states -->
+    <string name="empty_folder">No items</string>
+    <string name="empty_search">No matching items</string>
+    <string name="folder_not_readable">Cannot read this folder. Allow storage access to view items.</string>
+    <string name="cannot_create_here">Cannot create folders in this virtual category</string>
+
+    <!-- Dialogs -->
+    <string name="dialog_new_folder_title">New folder</string>
+    <string name="dialog_new_folder_hint">Folder name</string>
+    <string name="dialog_create">Create</string>
+    <string name="filename_hint">File name</string>
+    <string name="default_save_filename">untitled</string>
+    <string name="error_empty_name">Enter a valid name</string>
+    <string name="error_create_folder">Could not create folder</string>
+    <string name="error_create_file">Could not create file</string>
+    <string name="error_folder_exists">Folder already exists</string>
+    <string name="error_no_storage">No storage available</string>
+    <string name="folder_label">Folder</string>
+    <string name="selected_prefix">Location: %1$s</string>
+    <string name="cd_folder_icon">Folder</string>
+    <string name="cd_up_icon">Parent folder</string>
+    <string name="cd_file_icon">File</string>
+</resources>
