@@ -565,9 +565,8 @@ class FolderPickerActivity : Activity() {
                 primaryActionButton.isEnabled = currentDir != null
             }
             PickerMode.OPEN_DOCUMENT, PickerMode.GET_CONTENT -> {
-                val filterLabel = mimeFilters.joinToString(", ")
                 bottomInfoText.text = if (selectedFiles.isEmpty()) {
-                    "Filter: $filterLabel"
+                    ""
                 } else {
                     "${selectedFiles.size} selected"
                 }

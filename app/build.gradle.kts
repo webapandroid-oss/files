@@ -10,8 +10,8 @@ android {
     applicationId = "com.abdullah.android.tv.documentary"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 101
+    versionName = "TF_FRC_DOC_261213"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

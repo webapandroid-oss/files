@@ -64,7 +64,7 @@
     <string name="empty_folder">No items</string>
     <string name="empty_search">No matching items</string>
     <string name="folder_not_readable">Cannot read this folder. Allow storage access to view items.</string>
-    <string name="cannot_create_here">Cannot create folders in this virtual category</string>
+    <string name="cannot_create_here">Cannot create folder here</string>
 
     <!-- Dialogs -->
     <string name="dialog_new_folder_title">New folder</string>
@@ -78,7 +78,7 @@
     <string name="error_folder_exists">Folder already exists</string>
     <string name="error_no_storage">No storage available</string>
     <string name="folder_label">Folder</string>
-    <string name="selected_prefix">Location: %1$s</string>
+    <string name="selected_prefix">%1$s</string>
     <string name="cd_folder_icon">Folder</string>
     <string name="cd_up_icon">Parent folder</string>
     <string name="cd_file_icon">File</string>

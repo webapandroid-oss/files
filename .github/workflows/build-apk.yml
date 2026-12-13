@@ -47,6 +47,7 @@ jobs:
     outputs:
       kotlin_version: ${{ steps.meta.outputs.kotlin_version }}
       version_name: ${{ steps.meta.outputs.version_name }}
+      release_version: ${{ steps.meta.outputs.release_version }}
       version_code: ${{ steps.meta.outputs.version_code }}
       package_name: ${{ steps.meta.outputs.package_name }}
 
@@ -103,13 +104,15 @@ jobs:
           KOTLIN_VER="$(grep -m1 '^kotlin\s*=' gradle/libs.versions.toml | sed -E 's/.*"([^"]+)".*/\1/' || true)"
           KOTLIN_VER="${KOTLIN_VER:-2.4.21}"
           VERSION_NAME="$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-          VERSION_NAME="${VERSION_NAME:-1.0}"
+          VERSION_NAME="${VERSION_NAME:-TF_FRC_DOC_261213}"
           VERSION_CODE="$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]*([0-9]+).*/\1/' || true)"
-          VERSION_CODE="${VERSION_CODE:-1}"
+          VERSION_CODE="${VERSION_CODE:-101}"
+          RELEASE_VERSION="1.0.1"
           PACKAGE_NAME="$(grep -m1 'namespace\s*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || true)"
           PACKAGE_NAME="${PACKAGE_NAME:-com.abdullah.android.tv.documentary}"
           echo "kotlin_version=$KOTLIN_VER" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "release_version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "package_name=$PACKAGE_NAME" >> "$GITHUB_OUTPUT"
 
@@ -173,6 +176,7 @@ jobs:
             --auto-add-overlay \
             --java build/gen_r \
             --emit-ids build/stable_ids.txt \
+            --proguard build/aapt_rules.pro \
             -o build/temp-r.apk \
             build/compiled_res/*.zip
           rm -f build/temp-r.apk
@@ -207,38 +211,24 @@ jobs:
           jar cf build/app_classes.jar -C build/r_classes . -C build/kt_classes .
           echo "Compiled $(find build/kt_classes -name '*.class' | wc -l) Kotlin classes and $(find build/r_classes -name '*.class' | wc -l) R classes."
 
-      - name: Cache Pre-Dexed Kotlin Stdlib
-        id: cache-stdlib-dex
-        uses: actions/cache@v4
-        with:
-          path: .cli-cache/stdlib_dex
-          key: cli-stdlib-dex-sdk36-${{ steps.meta.outputs.kotlin_version }}
-
-      - name: Pre-Dex Kotlin Stdlib (on cache miss)
-        if: steps.cache-stdlib-dex.outputs.cache-hit != 'true'
+      - name: Shrink & Compile .class to .dex (R8)
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          D8="${SDK_ROOT}/build-tools/36.0.0/d8"
-          ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
-          mkdir -p .cli-cache/stdlib_dex
-          "$D8" -JXmx4g --release --intermediate --min-api 24 --lib "$ANDROID_JAR" \
-            --output .cli-cache/stdlib_dex \
-            .cli-cache/kotlinc/lib/kotlin-stdlib.jar 2>build/d8_stdlib.log || {
-              tail -n 80 build/d8_stdlib.log >&2
-              exit 1
-            }
-
-      - name: Compile .class to .dex (D8)
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          D8="${SDK_ROOT}/build-tools/36.0.0/d8"
+          R8_JAR="${SDK_ROOT}/build-tools/36.0.0/lib/d8.jar"
           ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
           mkdir -p build/dex
-          "$D8" -JXmx4g --release --min-api 24 --lib "$ANDROID_JAR" \
+          java -Xmx4g -cp "$R8_JAR" com.android.tools.r8.R8 \
+            --release \
+            --min-api 24 \
+            --no-data-resources \
+            --lib "$ANDROID_JAR" \
+            --pg-conf app/proguard-rules.pro \
+            --pg-conf build/aapt_rules.pro \
+            --pg-map-output build/r8_mapping.txt \
             --output build/dex \
             build/app_classes.jar \
-            .cli-cache/stdlib_dex/*.dex 2>build/d8_app.log || {
-              tail -n 80 build/d8_app.log >&2
+            .cli-cache/kotlinc/lib/kotlin-stdlib.jar 2>build/r8_app.log || {
+              tail -n 80 build/r8_app.log >&2
               exit 1
             }
           ls -lh build/dex/classes*.dex
@@ -421,7 +411,8 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_STORE_PASS: ${{ secrets.RELEASE_STORE_PASS }}
           RELEASE_KEY_PASS: ${{ secrets.RELEASE_KEY_PASS }}
-          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
+          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.release_version }}
+          MANIFEST_VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           ZIPALIGN="${SDK_ROOT}/build-tools/36.0.0/zipalign"
@@ -505,7 +496,8 @@ jobs:
         id: changelog
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
+          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.release_version }}
+          MANIFEST_VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
           VERSION_CODE: ${{ needs.compile-kotlin-dex.outputs.version_code }}
           PACKAGE_NAME: ${{ needs.compile-kotlin-dex.outputs.package_name }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
@@ -517,7 +509,7 @@ jobs:
           git config --global --add safe.directory "${GITHUB_WORKSPACE:-$(pwd)}" 2>/dev/null || true
 
           {
-            echo "## Files v${VERSION_NAME} (Code ${VERSION_CODE})"
+            echo "## Files v${VERSION_NAME} (${MANIFEST_VERSION_NAME} • Code ${VERSION_CODE})"
             echo ""
             if [ -n "${INPUT_RELEASE_NOTES// /}" ]; then
               echo "${INPUT_RELEASE_NOTES}"
@@ -558,7 +550,9 @@ jobs:
 
             echo "### Build Info"
             echo "- **Package:** \`${PACKAGE_NAME}\`"
-            echo "- **Version:** ${VERSION_NAME} (\`versionCode=${VERSION_CODE}\`)"
+            echo "- **Release Version:** ${VERSION_NAME}"
+            echo "- **Manifest Version:** \`${MANIFEST_VERSION_NAME}\` (\`versionCode=${VERSION_CODE}\`)"
+            echo "- **Code Shrinking:** R8 enabled"
             [ -f "$APK_FILE" ] && echo "- **Universal APK:** \`$(basename "$APK_FILE")\` ($(stat -c%s "$APK_FILE") bytes)"
             echo "- **Build:** #${{ github.run_number }} (\`${{ github.sha }}\`)"
           } > "$NOTES_FILE"
@@ -574,15 +568,16 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_RELEASE_NAME: ${{ inputs.release_name }}
           INPUT_RELEASE_MODE: ${{ inputs.release_mode }}
-          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
+          VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.release_version }}
+          MANIFEST_VERSION_NAME: ${{ needs.compile-kotlin-dex.outputs.version_name }}
           VERSION_CODE: ${{ needs.compile-kotlin-dex.outputs.version_code }}
           PACKAGE_NAME: ${{ needs.compile-kotlin-dex.outputs.package_name }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
           CLEAN_TAG="$(printf '%s' "$INPUT_RELEASE_TAG" | xargs || true)"
           CLEAN_NAME="$(printf '%s' "$INPUT_RELEASE_NAME" | xargs || true)"
-          TAG="${CLEAN_TAG:-v${VERSION_NAME}-build.${{ github.run_number }}}"
-          NAME="${CLEAN_NAME:-Files v${VERSION_NAME} (Build #${{ github.run_number }})}"
+          TAG="${CLEAN_TAG:-v${VERSION_NAME}}"
+          NAME="${CLEAN_NAME:-Files v${VERSION_NAME}}"
           APK_FILE="release_apks/files-v${VERSION_NAME}-release.apk"
           if [ ! -f "$APK_FILE" ]; then
             echo "Missing expected APK in release_apks/ ($APK_FILE)" >&2
@@ -592,7 +587,7 @@ jobs:
           NOTES_FILE="build/release_notes.md"
           MANIFEST_PATH="build/update-manifest.json"
 
-          python3 - "$APK_FILE" "$NOTES_FILE" "$MANIFEST_PATH" "$TAG" "$NAME" "$VERSION_NAME" "$VERSION_CODE" "$PACKAGE_NAME" "$GITHUB_REPO" <<'PYEOF'
+          python3 - "$APK_FILE" "$NOTES_FILE" "$MANIFEST_PATH" "$TAG" "$NAME" "$VERSION_NAME" "$MANIFEST_VERSION_NAME" "$VERSION_CODE" "$PACKAGE_NAME" "$GITHUB_REPO" <<'PYEOF'
           import datetime
           import hashlib
           import json
@@ -607,10 +602,11 @@ jobs:
               tag,
               name,
               ver_name,
+              manifest_ver_name,
               ver_code,
               package_name,
               repo,
-          ) = sys.argv[1:10]
+          ) = sys.argv[1:11]
 
           apk_file = Path(apk_path)
           apk_basename = apk_file.name
@@ -635,6 +631,7 @@ jobs:
               "tag_name": tag,
               "release_name": name,
               "version_name": ver_name,
+              "manifest_version_name": manifest_ver_name,
               "version_code": int(ver_code),
               "release_notes": notes,
               "published_at": published_at,
