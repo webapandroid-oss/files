@@ -126,7 +126,17 @@ jobs:
           KOTLIN_VER: ${{ steps.meta.outputs.kotlin_version }}
         run: |
           mkdir -p .cli-cache/kotlinc
-          curl -fsSL -o /tmp/kotlin-compiler.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VER}/kotlin-compiler-${KOTLIN_VER}.zip"
+          URL="https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VER}/kotlin-compiler-${KOTLIN_VER}.zip"
+          if ! curl -fsSL -o /tmp/kotlin-compiler.zip "$URL"; then
+            echo "Kotlin v${KOTLIN_VER} archive not found; resolving latest JetBrains Kotlin compiler release..."
+            LATEST_URL="$(curl -fsSL https://api.github.com/repos/JetBrains/kotlin/releases/latest \
+              | python3 -c "import json,sys; assets=json.load(sys.stdin).get('assets',[]); print(next((a['browser_download_url'] for a in assets if a['name'].startswith('kotlin-compiler-') and a['name'].endswith('.zip')), ''))" || true)"
+            if [ -n "$LATEST_URL" ]; then
+              curl -fsSL -o /tmp/kotlin-compiler.zip "$LATEST_URL"
+            else
+              curl -fsSL -o /tmp/kotlin-compiler.zip "https://github.com/JetBrains/kotlin/releases/download/v2.1.20/kotlin-compiler-2.1.20.zip"
+            fi
+          fi
           unzip -q -o /tmp/kotlin-compiler.zip -d .cli-cache
           rm -f /tmp/kotlin-compiler.zip
           test -x .cli-cache/kotlinc/bin/kotlinc
@@ -178,7 +188,15 @@ jobs:
           javac --release 11 -d build/r_classes @build/r_sources.txt
 
           FULL_CP="build/r_classes:${ANDROID_JAR}"
-          find app/src/main/java app/src/main/kotlin -type f -name "*.kt" 2>/dev/null | sort > build/kt_sources.txt
+          SRC_DIRS=()
+          [ -d app/src/main/java ] && SRC_DIRS+=(app/src/main/java)
+          [ -d app/src/main/kotlin ] && SRC_DIRS+=(app/src/main/kotlin)
+          if [ ${#SRC_DIRS[@]} -eq 0 ]; then
+            echo "ERROR: No source directory found under app/src/main/" >&2
+            exit 1
+          fi
+          find "${SRC_DIRS[@]}" -type f -name "*.kt" | sort > build/kt_sources.txt
+          test -s build/kt_sources.txt
 
           "$KOTLINC" \
             -jvm-target 11 \
@@ -203,7 +221,7 @@ jobs:
           D8="${SDK_ROOT}/build-tools/36.0.0/d8"
           ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
           mkdir -p .cli-cache/stdlib_dex
-          "$D8" --release -JXmx4g --intermediate --min-api 24 --lib "$ANDROID_JAR" \
+          "$D8" -JXmx4g --release --intermediate --min-api 24 --lib "$ANDROID_JAR" \
             --output .cli-cache/stdlib_dex \
             .cli-cache/kotlinc/lib/kotlin-stdlib.jar 2>build/d8_stdlib.log || {
               tail -n 80 build/d8_stdlib.log >&2
@@ -216,7 +234,7 @@ jobs:
           D8="${SDK_ROOT}/build-tools/36.0.0/d8"
           ANDROID_JAR="${SDK_ROOT}/platforms/android-36/android.jar"
           mkdir -p build/dex
-          "$D8" --release -JXmx4g --min-api 24 --lib "$ANDROID_JAR" \
+          "$D8" -JXmx4g --release --min-api 24 --lib "$ANDROID_JAR" \
             --output build/dex \
             build/app_classes.jar \
             .cli-cache/stdlib_dex/*.dex 2>build/d8_app.log || {
